@@ -51,6 +51,26 @@ METHOD if_badi_cte_fin_post_adj_doc~adjust_posting_document.
   FIELD-SYMBOLS: <fs_accit> TYPE accit.
   FIELD-SYMBOLS: <fs_acccr> TYPE acccr.
   FIELD-SYMBOLS: <fs_acccr_final> TYPE acccr.
+* neylux 11/2026: CIA fully used / vendor line for reimbursement
+  TYPES: BEGIN OF lty_ca_tot,
+           alloc_id   TYPE cte_s_fin_post_entry_item_rel-alloc_id,
+           waers      TYPE waers,
+           ca_sum     TYPE acbtr,
+           last_posnr TYPE posnr_acc,
+         END OF lty_ca_tot.
+  DATA lt_ca_tot    TYPE STANDARD TABLE OF lty_ca_tot.
+  DATA lt_ca_wrbtr  TYPE STANDARD TABLE OF bseg-wrbtr.
+  DATA lv_ca_wrbtr  TYPE bseg-wrbtr.
+  DATA lv_ca_orig   TYPE acbtr.
+  DATA lv_ca_diff   TYPE acbtr.
+  FIELD-SYMBOLS: <fs_ca_tot> TYPE lty_ca_tot.
+* neylux 11/2026: End of changes
+
+* BEGIN neylux 12/2026: VES and VED are the same currency -> use VED everywhere
+  LOOP AT ct_acccr ASSIGNING <fs_acccr> WHERE waers = 'VES'.
+    <fs_acccr>-waers = 'VED'.
+  ENDLOOP.
+* END neylux 12/2026
 
 * Check if the expenses are domestic or foreign
   READ TABLE is_document_data-additional_data INTO wa_add_data WITH KEY name = 'REPORT_CUSTOM1_VALUE'.
@@ -80,6 +100,14 @@ METHOD if_badi_cte_fin_post_adj_doc~adjust_posting_document.
             IF sy-subrc = 0.
               lv_tx_curr = wa_entry_add_data-value.
             ENDIF.
+            
+* BEGIN neylux 12/2026: Concur sends VES, SAP posts VED
+            IF lv_tx_curr = 'VES'.
+              lv_tx_curr = 'VED'.
+            ENDIF.
+* END neylux 12/2026
+
+            
             CLEAR: wa_entry_add_data.
 *           get transaction amount of current expense
 *        READ TABLE  wa_entry-additional_data INTO wa_entry_add_data WITH KEY name = 'REPORT_ENTRY_TRANSACTION_AMOUNT'.
@@ -142,6 +170,12 @@ METHOD if_badi_cte_fin_post_adj_doc~adjust_posting_document.
               APPEND ls_message TO et_message.
             ENDIF.
 
+* BEGIN neylux 12/2026: cash advances posted before the upgrade may be in VES
+            IF ls_bkpf-waers = 'VES'.
+              ls_bkpf-waers = 'VED'.
+            ENDIF.
+* END neylux 12/2026
+
 * Change the cash advance line
             IF wa_acccr-waers <> ls_bkpf-waers.
               lv_exchange_rate = ls_bkpf-kursf.
@@ -156,6 +190,57 @@ METHOD if_badi_cte_fin_post_adj_doc~adjust_posting_document.
           ENDIF.
         ENDIF.
       ENDLOOP.
+
+* neylux 11/2026: CIA must be fully used -> sum of the CIA lines = original CIA amount (BSEG),
+*                 the difference is added to the last line of the cash advance
+      CLEAR lt_ca_tot.
+      LOOP AT ct_acccr INTO wa_acccr WHERE posnr <> '0000000001'.
+        READ TABLE ct_accrel INTO wa_accrel WITH KEY posnr = wa_acccr-posnr.
+        CHECK sy-subrc = 0.
+        READ TABLE is_document_data-entry TRANSPORTING NO FIELDS WITH KEY entry_id = wa_accrel-entry_id.
+        CHECK sy-subrc <> 0.                                 " cash advance lines only
+        READ TABLE lt_ca_tot ASSIGNING <fs_ca_tot> WITH KEY alloc_id = wa_accrel-alloc_id.
+        IF sy-subrc <> 0.
+          APPEND INITIAL LINE TO lt_ca_tot ASSIGNING <fs_ca_tot>.
+          <fs_ca_tot>-alloc_id = wa_accrel-alloc_id.
+          <fs_ca_tot>-waers    = wa_acccr-waers.
+        ENDIF.
+        <fs_ca_tot>-ca_sum     = <fs_ca_tot>-ca_sum + wa_acccr-wrbtr.
+        <fs_ca_tot>-last_posnr = wa_acccr-posnr.
+      ENDLOOP.
+
+      LOOP AT lt_ca_tot ASSIGNING <fs_ca_tot>.
+        CLEAR: ls_doc, ls_bkpf, lt_ca_wrbtr, lv_ca_wrbtr, lv_ca_orig, lv_ca_diff.
+        SELECT SINGLE * FROM cte_d_fin_pt_doc INTO ls_doc WHERE system_key = '1' AND document_type = 'AD' AND document_id = <fs_ca_tot>-alloc_id.
+        CHECK sy-subrc = 0.
+        SELECT SINGLE * FROM bkpf INTO ls_bkpf WHERE xblnr = ls_doc-doc_ref_key.
+* BEGIN neylux 12/2026: VES = VED
+        IF sy-subrc = 0 AND ls_bkpf-waers = 'VES'.
+          ls_bkpf-waers = 'VED'.
+        ENDIF.
+* END neylux 12/2026
+        CHECK sy-subrc = 0 AND ls_bkpf-waers = <fs_ca_tot>-waers.
+        CHECK sy-subrc = 0 AND ls_bkpf-waers = <fs_ca_tot>-waers.
+*       original CIA amount = debit side of the CIA posting (document currency)
+        SELECT wrbtr FROM bseg INTO TABLE lt_ca_wrbtr
+          WHERE bukrs = ls_bkpf-bukrs
+            AND belnr = ls_bkpf-belnr
+            AND gjahr = ls_bkpf-gjahr
+            AND shkzg = 'S'.
+        LOOP AT lt_ca_wrbtr INTO lv_ca_wrbtr.
+          lv_ca_orig = lv_ca_orig + lv_ca_wrbtr.
+        ENDLOOP.
+        CHECK lv_ca_orig IS NOT INITIAL.
+        lv_ca_diff = - lv_ca_orig - <fs_ca_tot>-ca_sum.     " CIA lines are negative
+        IF lv_ca_diff <> 0.
+          READ TABLE ct_acccr ASSIGNING <fs_acccr> WITH KEY posnr = <fs_ca_tot>-last_posnr.
+          IF sy-subrc = 0.
+            <fs_acccr>-wrbtr = <fs_acccr>-wrbtr + lv_ca_diff.
+          ENDIF.
+        ENDIF.
+      ENDLOOP.
+      CLEAR: wa_acccr, wa_accrel, ls_doc, ls_bkpf.
+* neylux 11/2026: End of changes
 
 * Calculate the vendor line
       CLEAR: lt_acccr, lv_bschl.
@@ -204,27 +289,13 @@ METHOD if_badi_cte_fin_post_adj_doc~adjust_posting_document.
           ls_acccr-wrbtr = 0 - lv_sum.
           ls_acccr-posnr = lv_posnr - lv_line.
 
-* Prevent negative amount
-          IF ls_acccr-wrbtr > 0.  " Cash advance is higher than expense
-* If the amount is positive, leave it as it is
-*            APPEND ls_acccr TO lt_acccr_final.
-*          ELSE.
-* If the amount is negative, add the negative amount to the suitable line
-            LOOP AT lt_acccr_final ASSIGNING <fs_acccr_final>.
-              IF <fs_acccr_final> IS ASSIGNED.
-                IF <fs_acccr_final>-wrbtr < 0.
-                  lv_amount_final = - <fs_acccr_final>-wrbtr.
-                  CLEAR wa_acccr_final.
-                  READ TABLE lt_acccr_final WITH KEY wrbtr = lv_amount_final TRANSPORTING NO FIELDS.
-                  IF sy-subrc <> 0.   " No expense line with the same amount exists
-* Add the negative amount to this line
-                    <fs_acccr_final>-wrbtr = <fs_acccr_final>-wrbtr + ls_acccr-wrbtr.
-                    EXIT.
-                  ENDIF.
-                ENDIF.
-              ENDIF.
-            ENDLOOP.
+* neylux 11/2026: vendor line
+*   < 0 : expense > CIA -> difference is paid to the employee (H / 31)
+*   = 0 : expense = CIA -> no vendor line
+          IF ls_acccr-wrbtr <> 0.
+            APPEND ls_acccr TO lt_acccr_final.
           ENDIF.
+* neylux 11/2026: End of changes
 
 *         table ct_accit
           READ TABLE ct_accit INTO ls_accit WITH KEY posnr = wa_acccr-posnr.
@@ -242,7 +313,7 @@ METHOD if_badi_cte_fin_post_adj_doc~adjust_posting_document.
 *           END of Insert - EXSVK - 122024 Adjust SHKZG and BSCHL according to vendor amount
             ls_accit-lifnr = lv_lifnr.
             CLEAR ls_accit-hkont.
-            IF ls_acccr-wrbtr > 0.
+            IF ls_acccr-wrbtr <> 0.
               APPEND ls_accit TO lt_accit_final.
             ENDIF.
 
@@ -251,7 +322,7 @@ METHOD if_badi_cte_fin_post_adj_doc~adjust_posting_document.
           READ TABLE ct_accrel INTO ls_accrel WITH KEY posnr = wa_acccr-posnr.
           IF sy-subrc = 0.
             ls_accrel-posnr = lv_posnr - lv_line.
-            IF ls_acccr-wrbtr > 0.
+            IF ls_acccr-wrbtr <> 0.
               APPEND ls_accrel TO lt_accrel_final.
             ENDIF.
           ENDIF.

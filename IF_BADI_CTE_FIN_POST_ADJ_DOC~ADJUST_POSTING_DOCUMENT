@@ -22,10 +22,10 @@ METHOD if_badi_cte_fin_post_adj_doc~adjust_posting_document.
   DATA lv_amount TYPE acbtr.
   DATA lv_sum TYPE acbtr.
   DATA wa_acccr LIKE LINE OF ct_acccr.
-  DATA wa_acccr_final LIKE LINE OF ct_acccr.
-  DATA wa_acccr_ca LIKE LINE OF ct_acccr.
-  DATA lv_amount_ca TYPE acbtr.
-  DATA lv_amount_final TYPE acbtr.
+*  DATA wa_acccr_final LIKE LINE OF ct_acccr.
+*  DATA wa_acccr_ca LIKE LINE OF ct_acccr.
+*  DATA lv_amount_ca TYPE acbtr.
+*  DATA lv_amount_final TYPE acbtr.
   DATA wa_accrel LIKE LINE OF ct_accrel.
   DATA lt_acccr TYPE cte_t_acccr.
   DATA lt_acccr_final TYPE cte_t_acccr.
@@ -139,7 +139,7 @@ METHOD if_badi_cte_fin_post_adj_doc~adjust_posting_document.
               wa_acccr-wrbtr = lv_amount.
               MODIFY ct_acccr FROM wa_acccr.
             ENDIF.
-          ELSE.                 " Cash Advance that does not have the equal expense amount line
+          ELSE.                 " Cash advance line: convert at the advance's own rate
             CLEAR: ls_doc, ls_bkpf.
             SELECT SINGLE * FROM cte_d_fin_pt_doc INTO ls_doc WHERE system_key = '1' AND document_type = 'AD' AND document_id = wa_accrel-alloc_id.
             IF sy-subrc <> 0.
@@ -178,7 +178,7 @@ METHOD if_badi_cte_fin_post_adj_doc~adjust_posting_document.
 * END neylux 12/2026
 
 * Change the cash advance line
-            IF wa_acccr-waers <> ls_bkpf-waers.
+            IF ls_bkpf IS NOT INITIAL AND wa_acccr-waers <> ls_bkpf-waers.
               lv_exchange_rate = ls_bkpf-kursf.
               wa_acccr-waers = ls_bkpf-waers.
 
@@ -220,7 +220,6 @@ METHOD if_badi_cte_fin_post_adj_doc~adjust_posting_document.
           ls_bkpf-waers = 'VED'.
         ENDIF.
 * END neylux 12/2026
-        CHECK sy-subrc = 0 AND ls_bkpf-waers = <fs_ca_tot>-waers.
         CHECK sy-subrc = 0 AND ls_bkpf-waers = <fs_ca_tot>-waers.
 *       original CIA amount = debit side of the CIA posting (document currency)
         SELECT wrbtr FROM bseg INTO TABLE lt_ca_wrbtr
@@ -299,7 +298,7 @@ METHOD if_badi_cte_fin_post_adj_doc~adjust_posting_document.
 * neylux 11/2026: End of changes
 
 *         table ct_accit
-          READ TABLE ct_accit INTO ls_accit WITH KEY posnr = wa_acccr-posnr.
+          READ TABLE ct_accit INTO ls_accit WITH KEY posnr = '0000000001'.
           IF sy-subrc = 0.
             ls_accit-posnr = lv_posnr - lv_line.
 *           BEGIN of Insert - EXSVK - 122024 Adjust SHKZG and BSCHL according to vendor amount

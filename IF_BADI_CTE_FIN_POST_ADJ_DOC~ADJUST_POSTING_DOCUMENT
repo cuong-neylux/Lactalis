@@ -100,14 +100,14 @@ METHOD if_badi_cte_fin_post_adj_doc~adjust_posting_document.
             IF sy-subrc = 0.
               lv_tx_curr = wa_entry_add_data-value.
             ENDIF.
-            
+
 * BEGIN neylux 12/2026: Concur sends VES, SAP posts VED
             IF lv_tx_curr = 'VES'.
               lv_tx_curr = 'VED'.
             ENDIF.
 * END neylux 12/2026
 
-            
+
             CLEAR: wa_entry_add_data.
 *           get transaction amount of current expense
 *        READ TABLE  wa_entry-additional_data INTO wa_entry_add_data WITH KEY name = 'REPORT_ENTRY_TRANSACTION_AMOUNT'.
@@ -125,21 +125,22 @@ METHOD if_badi_cte_fin_post_adj_doc~adjust_posting_document.
             lv_amount IS NOT INITIAL AND
             lv_tx_curr <> lv_home_curr.
 
-* Check if there is an cash advance with the same amount
-              lv_amount_ca = - wa_acccr-wrbtr.
-              UNASSIGN <fs_acccr>.
-              READ TABLE ct_acccr ASSIGNING <fs_acccr> WITH KEY wrbtr = lv_amount_ca.
-              IF <fs_acccr> IS ASSIGNED.
-* Change the cash advance line
-                <fs_acccr>-waers = lv_tx_curr.
-                <fs_acccr>-wrbtr = - lv_amount.
-              ENDIF.
+** Check if there is an cash advance with the same amount
+*              lv_amount_ca = - wa_acccr-wrbtr.
+*              UNASSIGN <fs_acccr>.
+*              READ TABLE ct_acccr ASSIGNING <fs_acccr> WITH KEY wrbtr = lv_amount_ca.
+*              IF <fs_acccr> IS ASSIGNED.
+** Change the cash advance line
+*                <fs_acccr>-waers = lv_tx_curr.
+*                <fs_acccr>-wrbtr = - lv_amount.
+*              ENDIF.
 
               wa_acccr-waers = lv_tx_curr.
               wa_acccr-wrbtr = lv_amount.
               MODIFY ct_acccr FROM wa_acccr.
             ENDIF.
           ELSE.                 " Cash Advance that does not have the equal expense amount line
+            CLEAR: ls_doc, ls_bkpf.
             SELECT SINGLE * FROM cte_d_fin_pt_doc INTO ls_doc WHERE system_key = '1' AND document_type = 'AD' AND document_id = wa_accrel-alloc_id.
             IF sy-subrc <> 0.
               CLEAR: ls_message, ls_message_line.
